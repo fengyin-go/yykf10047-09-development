@@ -63,6 +63,27 @@ class Store:
         with closing(self.connect()) as db:
             return self.read(db, module)
 
+    def mutate(self, module, mutator):
+        """在当前事务内改写任意模块：同模块直接改活动记录，跨模块复用同一连接，
+
+        避免再开一个连接触发 SQLite 写锁；没有活动事务时自行开启一个。
+        """
+        active = self.active.get()
+        if active is None:
+            with self.edit(module):
+                mutator(self.active.get()[2])
+            return
+        db, current, records = active
+        if module == current:
+            mutator(records)
+            return
+        other = self.read(db, module)
+        mutator(other)
+        db.execute(
+            "UPDATE modules SET records=? WHERE name=?",
+            (json.dumps(other, ensure_ascii=False), module),
+        )
+
     def find(self, module, entry_id):
         return next((row for row in self.rows(module) if row["id"] == entry_id), None)
 

@@ -51,6 +51,15 @@
           <td>{{ row.status }}</td>
           <td class="row-actions">
             <button
+              v-if="meta.ledger"
+              class="link"
+              type="button"
+              :data-testid="`ledger-${row.id}`"
+              @click="openLedger(row)"
+            >
+              处置台账
+            </button>
+            <button
               v-for="action in meta.actions"
               :key="action"
               class="link"
@@ -73,9 +82,9 @@
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
         <h3>登记{{ meta.entity }}</h3>
-        <label v-for="field in meta.fields" :key="field" class="create-field">
+        <label v-for="field in createFields" :key="field" class="create-field">
           <span>{{ field }}</span>
-          <input v-model="createValues[field]" :data-testid="`create-${field}`" :required="meta.fields.slice(0, 3).includes(field)" />
+          <input v-model="createValues[field]" :data-testid="`create-${field}`" :required="createFields.slice(0, 3).includes(field)" />
         </label>
         <div class="page-actions">
           <button class="btn" type="button" @click="showCreate = false">取消</button>
@@ -84,6 +93,82 @@
           </button>
         </div>
       </form>
+    </div>
+
+    <div v-if="actionPrompt" class="modal-backdrop" data-testid="action-context-modal">
+      <form class="modal" @submit.prevent="submitActionContext">
+        <h3>{{ actionPrompt.action }} · {{ actionPrompt.row.id }}</h3>
+        <label class="create-field">
+          <span>{{ actionPrompt.label }}</span>
+          <input
+            v-model="actionContextValue"
+            :data-testid="`context-${actionPrompt.field}`"
+            :placeholder="`请输入${actionPrompt.label}`"
+            required
+          />
+        </label>
+        <p class="page-desc">仅当前办理轮次「已受理」的处置回执可作为本轮确认依据，旧回执会被拒绝。</p>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="actionPrompt = null">取消</button>
+          <button class="btn primary" data-testid="submit-action-context" type="submit">确认执行</button>
+        </div>
+      </form>
+    </div>
+
+    <div v-if="ledgerState" class="modal-backdrop" data-testid="ledger-modal">
+      <div class="modal ledger-modal">
+        <h3>偏差处置台账 · #{{ ledgerState.deviation.id }}</h3>
+        <p class="page-desc">
+          状态：{{ ledgerState.deviation.status }} ｜ 当前办理轮次：第{{ ledgerState.deviation.办理轮次 }}轮
+        </p>
+        <h4>各轮次处置回执（旧回执按原编号保留）</h4>
+        <div class="table-scroll"><table class="data-table">
+          <thead>
+            <tr><th>回执编号</th><th>办理轮次</th><th>状态</th><th>经办人</th><th>受理时间</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="receipt in ledgerState.receipts" :key="receipt.id">
+              <td>{{ receipt.回执编号 }}</td>
+              <td>第{{ receipt.办理轮次 }}轮</td>
+              <td>{{ receipt.status }}</td>
+              <td>{{ receipt.经办人 ?? '—' }}</td>
+              <td>{{ receipt.受理时间 || '—' }}</td>
+            </tr>
+          </tbody>
+        </table></div>
+        <h4>关联观测</h4>
+        <div class="table-scroll"><table class="data-table">
+          <thead>
+            <tr><th>观测</th><th>办理轮次</th><th>状态</th><th>关联回执</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="observation in ledgerState.observations" :key="observation.id">
+              <td>#{{ observation.id }} {{ observation.观测指标 ?? '' }}</td>
+              <td>第{{ observation.办理轮次 }}轮</td>
+              <td>{{ observation.status }}</td>
+              <td>{{ observation.关联回执 || '—' }}</td>
+            </tr>
+          </tbody>
+        </table></div>
+        <h4>台账动作（只追加）</h4>
+        <div class="table-scroll"><table class="data-table">
+          <thead>
+            <tr><th>序号</th><th>轮次</th><th>动作</th><th>状态</th><th>说明</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="item in ledgerState.ledger" :key="item.seq">
+              <td>{{ item.seq }}</td>
+              <td>第{{ item.round }}轮</td>
+              <td>{{ item.action }}</td>
+              <td>{{ item.status }}</td>
+              <td>{{ item.detail }}</td>
+            </tr>
+          </tbody>
+        </table></div>
+        <div class="page-actions">
+          <button class="btn primary" type="button" @click="ledgerState = null">关闭</button>
+        </div>
+      </div>
     </div>
 
     <footer class="page-foot">
@@ -96,6 +181,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 
+import { fetchJson } from '@/api/client'
 import {
   createEntry,
   downloadEntries,
@@ -103,7 +189,14 @@ import {
   moduleMeta,
   runAction as applyAction,
 } from '@/api/backend-service'
-import type { EntryRow } from '@/data/types'
+import type { ActionContextField, EntryRow } from '@/data/types'
+
+type LedgerPayload = {
+  deviation: { id: number; status: string; 办理轮次: number }
+  receipts: EntryRow[]
+  observations: EntryRow[]
+  ledger: Array<{ seq: number; round: number; action: string; status: string; detail: string }>
+}
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
@@ -111,13 +204,23 @@ const rows = ref<EntryRow[]>([])
 const total = ref(0)
 const errorMessage = ref('')
 const filters = ref<Record<string, string>>({})
-const filterFields = meta.fields.slice(0, 3)
+const filterFields = meta.filterFields ?? meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+// 系统维护字段（轮次、回执编号等）只在列表与台账中展示，不进入登记表单。
+const createFields = computed(() =>
+  meta.fields.filter((field) => !(meta.readonlyFields ?? []).includes(field)),
+)
+const actionPrompt = ref<(ActionContextField & { row: EntryRow }) | null>(null)
+const actionContextValue = ref('')
+const ledgerState = ref<LedgerPayload | null>(null)
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
-  { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
+  {
+    label: meta.metrics[1],
+    value: rows.value.filter((row) => row.status === (meta.pendingStatus ?? meta.statuses[1])).length,
+  },
   {
     label: meta.metrics[2],
     value: rows.value.filter((row) => row.status === (meta.statuses.includes('已确认') ? '已确认' : meta.statuses[meta.statuses.length - 1])).length,
@@ -145,7 +248,7 @@ async function exportRows() {
 }
 
 function openCreate() {
-  createValues.value = Object.fromEntries(meta.fields.map((field) => [field, '']))
+  createValues.value = Object.fromEntries(createFields.value.map((field) => [field, '']))
   errorMessage.value = ''
   showCreate.value = true
 }
@@ -167,12 +270,38 @@ async function submitCreate() {
 
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
+  const contextField = meta.actionContext?.find((item) => item.action === action)
+  if (contextField) {
+    actionContextValue.value = String(row[contextField.field] ?? '')
+    actionPrompt.value = { ...contextField, row }
+    return
+  }
+  await dispatchAction(action, row, {})
+}
+
+async function submitActionContext() {
+  if (!actionPrompt.value) return
+  const { action, row, field } = actionPrompt.value
+  actionPrompt.value = null
+  await dispatchAction(action, row, { [field]: actionContextValue.value.trim() })
+}
+
+async function dispatchAction(action: string, row: EntryRow, context: Record<string, string>) {
   try {
-    const result = await applyAction(meta.key, Number(row.id), action)
+    const result = await applyAction(meta.key, Number(row.id), action, context)
     if (!result.ok) throw new Error(result.message)
     await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
+
+async function openLedger(row: EntryRow) {
+  errorMessage.value = ''
+  try {
+    ledgerState.value = await fetchJson<LedgerPayload>(`/api/deviation/${row.id}/ledger`)
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '偏差处置台账读取失败'
   }
 }
 

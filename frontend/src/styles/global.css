@@ -251,3 +251,5 @@ h2 {
     max-height: 90dvh;
   }
 }
+.ledger-modal { width: min(920px, 100%); }
+.ledger-modal h4 { margin: 16px 0 8px; color: #1f2937; }

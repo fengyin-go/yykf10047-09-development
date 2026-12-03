@@ -10,6 +10,7 @@ from app.services.observation import ObservationService
 from app.services.instrument import InstrumentService
 from app.services.conclusion import ConclusionService
 from app.services.deviation import DeviationService
+from app.services.receipt import ReceiptService
 from app.services.temperature import TemperatureService
 from app.services.consumable import ConsumableService
 from app.services.specimen import SpecimenService
@@ -32,6 +33,7 @@ SERVICES: dict[str, BaseModuleService] = {
     "instrument": InstrumentService(),
     "conclusion": ConclusionService(),
     "deviation": DeviationService(),
+    "receipt": ReceiptService(),
     "temperature": TemperatureService(),
     "consumable": ConsumableService(),
     "specimen": SpecimenService(),
